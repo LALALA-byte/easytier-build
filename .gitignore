@@ -1,0 +1,4 @@
+*.zip
+product/easytier-core
+product/easytier-core.sha256
+product/test-et-ws.sh
