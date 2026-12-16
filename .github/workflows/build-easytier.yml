@@ -66,9 +66,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools clang llvm
-          mkdir -p "$GITHUB_WORKSPACE/musl_gcc"
+          # EasyTier 的 .cargo/config.toml 写死了相对路径 ./musl_gcc/...，
+          # 所以必须解压到 checkout 根目录（et/musl_gcc），不能放在 workspace 根。
+          mkdir -p "$GITHUB_WORKSPACE/et/musl_gcc"
           # musl.cc 在 GitHub runner 上连不通（443 超时），改用 GitHub 上的 musl.cc 镜像包
-          GCC_TGZ="$GITHUB_WORKSPACE/musl_gcc/mips-linux-muslsf-cross.tgz"
+          GCC_TGZ="$GITHUB_WORKSPACE/et/musl_gcc/mips-linux-muslsf-cross.tgz"
           for url in \
             "https://github.com/go-cross/musl-toolchain-archive/releases/download/2025.06.05/mips-linux-muslsf-cross.tgz" \
             "https://github.com/AliaSabur/musl.cc/releases/download/v0.0.1/mips-linux-muslsf-cross.tgz"; do
@@ -80,32 +82,22 @@ jobs:
             fi
           done
           [ "$(stat -c %s "$GCC_TGZ")" = "102993400" ] || { echo "toolchain download failed"; exit 1; }
-          tar zxf "$GCC_TGZ" -C "$GITHUB_WORKSPACE/musl_gcc"
-          sudo ln -sf "$GITHUB_WORKSPACE/musl_gcc/mips-linux-muslsf-cross/bin/"* /usr/bin/
+          tar zxf "$GCC_TGZ" -C "$GITHUB_WORKSPACE/et/musl_gcc"
+          sudo ln -sf "$GITHUB_WORKSPACE/et/musl_gcc/mips-linux-muslsf-cross/bin/"* /usr/bin/
           sudo mkdir -p /usr/include/musl-cross
-          sudo cp -a "$GITHUB_WORKSPACE/musl_gcc/mips-linux-muslsf-cross/mips-linux-muslsf/include/." \
+          sudo cp -a "$GITHUB_WORKSPACE/et/musl_gcc/mips-linux-muslsf-cross/mips-linux-muslsf/include/." \
             /usr/include/musl-cross/
           ls -l /usr/bin/mips-linux-muslsf-gcc
 
       - name: Patch mips libgcc for unwind + mimalloc
         run: |
-          GCCDIR=$(dirname "$(find "$GITHUB_WORKSPACE/musl_gcc" -name libgcc_eh.a | head -1)")
+          GCCDIR=$(dirname "$(find "$GITHUB_WORKSPACE/et/musl_gcc" -name libgcc_eh.a | head -1)")
           echo "GCCDIR=$GCCDIR"
           cd "$GCCDIR"
           cp libgcc_eh.a libunwind.a
           ar x libgcc.a _ctzsi2.o _clz.o _bswapsi2.o
           ar rcs libctz.a _ctzsi2.o _clz.o _bswapsi2.o
           ls -l libunwind.a libctz.a
-
-      - name: Debug toolchain layout
-        run: |
-          ROOT="$GITHUB_WORKSPACE/musl_gcc/mips-linux-muslsf-cross"
-          ls -la "$ROOT" | head -20
-          find "$ROOT" -maxdepth 5 \( -name 'crt1.o' -o -name 'crtbegin.o' -o -name 'libc.a' \) | head -20
-          echo "--- gcc print ---"
-          readlink -f "$(command -v mips-linux-muslsf-gcc)"
-          mips-linux-muslsf-gcc -print-sysroot
-          mips-linux-muslsf-gcc -print-search-dirs
 
       - name: Workaround rust-src Cargo.lock (rust-lang/rust#128808)
         run: |
