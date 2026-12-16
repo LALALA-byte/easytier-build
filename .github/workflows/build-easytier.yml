@@ -97,6 +97,16 @@ jobs:
           ar rcs libctz.a _ctzsi2.o _clz.o _bswapsi2.o
           ls -l libunwind.a libctz.a
 
+      - name: Debug toolchain layout
+        run: |
+          ROOT="$GITHUB_WORKSPACE/musl_gcc/mips-linux-muslsf-cross"
+          ls -la "$ROOT" | head -20
+          find "$ROOT" -maxdepth 5 \( -name 'crt1.o' -o -name 'crtbegin.o' -o -name 'libc.a' \) | head -20
+          echo "--- gcc print ---"
+          readlink -f "$(command -v mips-linux-muslsf-gcc)"
+          mips-linux-muslsf-gcc -print-sysroot
+          mips-linux-muslsf-gcc -print-search-dirs
+
       - name: Workaround rust-src Cargo.lock (rust-lang/rust#128808)
         run: |
           RUST_LIB_SRC="$HOME/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust"
