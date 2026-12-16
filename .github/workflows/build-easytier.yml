@@ -40,13 +40,14 @@ jobs:
           fetch-depth: 1
           path: et
 
-      - name: Patch wss reconnect timeout for slow MIPS CPU
-        run: |
-          # v2.2.0 的 manual connector 每次重连只给 1 秒超时；AR9331 上 TLS 握手
-          # 常超过 1 秒，导致 wss 一直 Timeout(Elapsed)。v2.6.4 对 ws/wss 已改成 20 秒。
-          FILE="et/easytier/src/connector/manual.rs"
-          sed -i 's/std::time::Duration::from_secs(1),/std::time::Duration::from_secs(20),/' "$FILE"
-          grep -n "from_secs(20)" "$FILE"
+      - name: Checkout build scripts (this repo)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          path: builder
+
+      - name: Patch EasyTier v2.2.0 for Cloudflare wss (SNI + timeout)
+        run: python3 builder/patch_easytier.py et
 
       - name: Cache cargo + build output
         uses: actions/cache@v4
