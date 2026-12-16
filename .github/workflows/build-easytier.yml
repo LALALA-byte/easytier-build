@@ -1,0 +1,139 @@
+name: Build-EasyTier-v2.2.0-mips-websocket
+
+# ============================================================================
+#  给 AR9331 小盒子（64MB 内存 / mips 大端）定制的 EasyTier 内核
+#
+#  为什么不用官方包：官方 v2.2.0 的 mips 构建走的是
+#      --no-default-features --features mips
+#  而 mips = [aes-gcm, mimalloc, wireguard, tun, smoltcp, socks5]，不含 websocket，
+#  所以盒子上 --peers wss://... 直接报 "Invalid Url"。
+#
+#  这个 workflow 只做一件事：在官方源上把 features 改成 "mips websocket"，
+#  交叉编译出带 ws/wss 支持的 easytier-core（其余全保持 v2.2.0，体积/内存最小）。
+#
+#  运行方式：Actions -> Build-EasyTier-v2.2.0-mips-websocket -> Run workflow
+#  产物：Artifacts -> easytier-core-v2.2.0-mips-ws（zip 内含 easytier-core + sha256）
+# ============================================================================
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ET_TAG: "v2.2.0"
+  ET_TARGET: "mips-unknown-linux-musl"
+  ET_FEATURES: "mips websocket"
+
+jobs:
+  build-mips:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout EasyTier v2.2.0 source
+        uses: actions/checkout@v4
+        with:
+          repository: EasyTier/EasyTier
+          ref: v2.2.0
+          fetch-depth: 1
+          path: et
+
+      - name: Cache cargo + build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            et/target
+          key: ${{ runner.os }}-et220-mips-ws-v1-${{ hashFiles('et/Cargo.lock') }}
+
+      - name: Setup protoc
+        uses: arduino/setup-protoc@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Rust (1.84 base + nightly with rust-src for build-std)
+        run: |
+          rustup set auto-self-update disable
+          rustup install 1.84
+          rustup default 1.84
+          rustup toolchain install nightly-x86_64-unknown-linux-gnu --profile minimal
+          rustup component add rust-src --toolchain nightly-x86_64-unknown-linux-gnu
+
+      - name: Install MIPS musl cross toolchain (mips-linux-muslsf)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools clang llvm
+          mkdir -p "$GITHUB_WORKSPACE/musl_gcc"
+          wget -q -c "https://musl.cc/mips-linux-muslsf-cross.tgz" \
+            -O "$GITHUB_WORKSPACE/musl_gcc/mips-linux-muslsf-cross.tgz"
+          tar zxf "$GITHUB_WORKSPACE/musl_gcc/mips-linux-muslsf-cross.tgz" \
+            -C "$GITHUB_WORKSPACE/musl_gcc"
+          sudo ln -sf "$GITHUB_WORKSPACE/musl_gcc/mips-linux-muslsf-cross/bin/"* /usr/bin/
+          sudo mkdir -p /usr/include/musl-cross
+          sudo cp -a "$GITHUB_WORKSPACE/musl_gcc/mips-linux-muslsf-cross/mips-linux-muslsf/include/." \
+            /usr/include/musl-cross/
+          ls -l /usr/bin/mips-linux-muslsf-gcc
+
+      - name: Patch mips libgcc for unwind + mimalloc
+        run: |
+          GCCDIR=$(dirname "$(find "$GITHUB_WORKSPACE/musl_gcc" -name libgcc_eh.a | head -1)")
+          echo "GCCDIR=$GCCDIR"
+          cd "$GCCDIR"
+          cp libgcc_eh.a libunwind.a
+          ar x libgcc.a _ctzsi2.o _clz.o _bswapsi2.o
+          ar rcs libctz.a _ctzsi2.o _clz.o _bswapsi2.o
+          ls -l libunwind.a libctz.a
+
+      - name: Workaround rust-src Cargo.lock (rust-lang/rust#128808)
+        run: |
+          RUST_LIB_SRC="$HOME/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust"
+          if [[ -f "$RUST_LIB_SRC/library/Cargo.lock" && ! -f "$RUST_LIB_SRC/Cargo.lock" ]]; then
+            cp -f "$RUST_LIB_SRC/library/Cargo.lock" "$RUST_LIB_SRC/Cargo.lock"
+          fi
+
+      - name: Build easytier-core (mips + websocket)
+        working-directory: et
+        env:
+          KCP_SYS_EXTRA_HEADER_PATH: /usr/include/musl-cross
+        run: |
+          cargo +nightly build -r --verbose \
+            --target "$ET_TARGET" \
+            -Z build-std=std,panic_abort \
+            --no-default-features --features "$ET_FEATURES" \
+            --package=easytier
+
+      - name: Verify websocket is really compiled in
+        working-directory: et
+        run: |
+          BIN="target/$ET_TARGET/release/easytier-core"
+          ls -l "$BIN"
+          file "$BIN"
+          echo "--- websocket strings ---"
+          grep -a -o -i "websocket" "$BIN" | sort | uniq -c | head
+          grep -aq "websocket" "$BIN" || { echo "FAIL: websocket strings not found"; exit 1; }
+          echo "WS_CHECK_OK"
+
+      - name: Pack with UPX and generate sha256
+        working-directory: et
+        run: |
+          command -v upx || sudo apt-get install -y upx-ucl
+          BIN="target/$ET_TARGET/release/easytier-core"
+          cp "$BIN" "$BIN.raw"
+          upx --lzma --best "$BIN"
+          mkdir -p ../artifact
+          cp "$BIN" ../artifact/easytier-core
+          ( cd ../artifact && sha256sum easytier-core > easytier-core.sha256 )
+          echo "--- artifact ---"
+          ls -l ../artifact
+          cat ../artifact/easytier-core.sha256
+          file ../artifact/easytier-core
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: easytier-core-v2.2.0-mips-ws
+          path: artifact/
+          if-no-files-found: error
