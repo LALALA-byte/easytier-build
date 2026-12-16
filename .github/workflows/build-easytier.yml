@@ -131,10 +131,18 @@ jobs:
       - name: Pack with UPX and generate sha256
         working-directory: et
         run: |
-          command -v upx || sudo apt-get install -y upx-ucl
           BIN="target/$ET_TARGET/release/easytier-core"
+          # runner 自带的 UPX 3.96 太老，打包 musl static-pie 报 bad DT_HASH；用官方新版
+          UPX_VER=v5.3.1
+          curl -fL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 \
+            -o /tmp/upx.tar.xz \
+            "https://github.com/upx/upx/releases/download/${UPX_VER}/upx-${UPX_VER#v}-amd64_linux.tar.xz"
+          tar xf /tmp/upx.tar.xz -C /tmp
+          UPX="/tmp/upx-${UPX_VER#v}-amd64_linux/upx"
+          chmod +x "$UPX"
+          "$UPX" --version | head -1
           cp "$BIN" "$BIN.raw"
-          upx --lzma --best "$BIN"
+          "$UPX" --lzma --best "$BIN"
           mkdir -p ../artifact
           cp "$BIN" ../artifact/easytier-core
           ( cd ../artifact && sha256sum easytier-core > easytier-core.sha256 )
